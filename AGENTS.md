@@ -5,7 +5,7 @@ feeds: to see when and how long they used each app, so one long stretch looks
 different from many check-ins, and to have a session end when its time is up.
 
 What a user can do, and the checks for each, are in `dev/features/`. The
-walled_garden `AGENTS.md` Principles hold here too.
+_walled_garden `AGENTS.md` Principles hold here too.
 
 ## Building
 
@@ -47,8 +47,8 @@ do not start it as a side effect of another task.
 
 ## build.sh is generated
 
-`build.sh` comes from `walled_garden/_template/ios-build.sh`. A bug in it is a bug
-in the template: fix it there and run `walled_garden/_template/sync-build-scripts.sh`,
+`build.sh` comes from `_walled_garden/_template/ios-build.sh`. A bug in it is a bug
+in the template: fix it there and run `_walled_garden/_template/sync-build-scripts.sh`,
 rather than patching this copy and letting the three projects drift apart again.
 `sync-build-scripts.sh --check` reports drift without writing.
 
