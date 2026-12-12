@@ -22,6 +22,8 @@ R = [
  '"在快捷指令中创建两个自动化，大约需要两分钟。之后可以随时点右上角的 ⓘ 按钮重新查看这些说明。"'),
 ('"Get Started"', '"开始使用"'),
 # ---- 设置指南 ----
+('"Create two Shortcuts automations and Timekeep tracks every app you choose."',
+ '"创建两个快捷指令自动化后，Timekeep 就会追踪你选择的每个 App。"'),
 ('"Create a single Shortcuts automation and Timekeep tracks every app you use."',
  '"创建快捷指令自动化后，Timekeep 就会追踪你使用的每个 App。"'),
 ('"Open the **Shortcuts** app → **Automation** tab"', '"打开 **快捷指令** App → **自动化** 标签页"'),
