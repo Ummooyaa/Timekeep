@@ -116,6 +116,7 @@ def _find(name):
 # =====================  Swift 源码模板  =====================
 
 MAIN_TAB_VIEW = r"""import SwiftUI
+import SwiftData
 import Observation
 
 @Observable
@@ -124,23 +125,74 @@ final class UIState {
 
     var searchText = ""
     var page = 0
+    var selectedDate = Date()
     var showingSetup = false
     var showDeleteConfirm = false
 }
 
 struct MainTabView: View {
     @Bindable private var ui = UIState.shared
+    @Query(sort: \AppEvent.timestamp, order: .forward) private var events: [AppEvent]
+
+    private var earliestDate: Date? {
+        events.first?.timestamp
+    }
+
+    private var isToday: Bool {
+        Calendar.current.isDateInToday(ui.selectedDate)
+    }
+
+    private var isEarliestDay: Bool {
+        guard let earliest = earliestDate else { return true }
+        return Calendar.current.isDate(ui.selectedDate, inSameDayAs: earliest) || ui.selectedDate < earliest
+    }
+
+    private var dateBar: some View {
+        HStack {
+            Button {
+                ui.selectedDate = DateHelpers.offsetDay(ui.selectedDate, by: -1)
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.body.weight(.semibold))
+            }
+            .disabled(isEarliestDay)
+
+            Spacer()
+
+            DateJumpButton(
+                label: CNDate.navLabel(ui.selectedDate),
+                selectedDate: $ui.selectedDate,
+                earliestDate: earliestDate
+            )
+
+            Spacer()
+
+            Button {
+                ui.selectedDate = DateHelpers.offsetDay(ui.selectedDate, by: 1)
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.body.weight(.semibold))
+            }
+            .disabled(isToday)
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 10)
+    }
 
     var body: some View {
         NavigationStack {
-            TabView(selection: $ui.page) {
-                DashboardView()
-                    .tag(0)
+            VStack(spacing: 0) {
+                dateBar
 
-                EventLogDebugView()
-                    .tag(1)
+                TabView(selection: $ui.page) {
+                    DashboardView()
+                        .tag(0)
+
+                    EventLogDebugView()
+                        .tag(1)
+                }
+                .tabViewStyle(.page(indexDisplayMode: .always))
             }
-            .tabViewStyle(.page(indexDisplayMode: .always))
             .navigationDestination(for: String.self) { appName in
                 AppDetailView(appName: appName)
             }
@@ -181,13 +233,9 @@ import SwiftData
 
 struct DashboardView: View {
     @Query(sort: \AppEvent.timestamp, order: .forward) private var events: [AppEvent]
-    @State private var selectedDate: Date = .now
 
+    private var selectedDate: Date { UIState.shared.selectedDate }
     private var searchText: String { UIState.shared.searchText }
-
-    private var earliestDate: Date? {
-        events.first?.timestamp
-    }
 
     private var allSessions: [Session] {
         SessionComputer.computeSessions(from: Array(events))
@@ -203,47 +251,9 @@ struct DashboardView: View {
         }
     }
 
-    private var isToday: Bool {
-        Calendar.current.isDateInToday(selectedDate)
-    }
-
-    private var isEarliestDay: Bool {
-        guard let earliest = earliestDate else { return true }
-        return Calendar.current.isDate(selectedDate, inSameDayAs: earliest) || selectedDate < earliest
-    }
-
     var body: some View {
         ScrollView {
             VStack(spacing: 20) {
-                HStack {
-                    Button {
-                        selectedDate = DateHelpers.offsetDay(selectedDate, by: -1)
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.body.weight(.semibold))
-                    }
-                    .disabled(isEarliestDay)
-
-                    Spacer()
-
-                    DateJumpButton(
-                        label: CNDate.navLabel(selectedDate),
-                        selectedDate: $selectedDate,
-                        earliestDate: earliestDate
-                    )
-
-                    Spacer()
-
-                    Button {
-                        selectedDate = DateHelpers.offsetDay(selectedDate, by: 1)
-                    } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.body.weight(.semibold))
-                    }
-                    .disabled(isToday)
-                }
-                .padding(.horizontal)
-
                 VStack(spacing: 4) {
                     Text("总使用时长")
                         .font(.subheadline)
@@ -252,6 +262,7 @@ struct DashboardView: View {
                     Text(TimeFormatter.format(stats.totalScreenTime))
                         .font(.system(size: 34, weight: .bold, design: .rounded))
                 }
+                .padding(.top, 8)
 
                 if filteredApps.isEmpty {
                     Text(stats.appBreakdown.isEmpty ? "这一天没有使用记录" : "没有匹配的 App")
@@ -278,7 +289,7 @@ struct DashboardView: View {
                     }
                 }
             }
-            .padding(.vertical)
+            .padding(.bottom)
         }
     }
 }
@@ -422,6 +433,9 @@ struct AppDetailView: View {
         }
         .navigationTitle(appName)
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            selectedDate = UIState.shared.selectedDate
+        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
@@ -464,7 +478,6 @@ struct EventLogDebugView: View {
     @Environment(\.modelContext) private var modelContext
     @Bindable private var ui = UIState.shared
 
-    @State private var selectedDate = Date()
     @State private var parts: Set<DayPart> = []
 
     enum DayPart: String, CaseIterable, Identifiable {
@@ -491,19 +504,7 @@ struct EventLogDebugView: View {
     }()
 
     private var searchText: String { ui.searchText }
-
-    private var earliestDate: Date? {
-        events.last?.timestamp
-    }
-
-    private var isToday: Bool {
-        Calendar.current.isDateInToday(selectedDate)
-    }
-
-    private var isEarliestDay: Bool {
-        guard let earliest = earliestDate else { return true }
-        return Calendar.current.isDate(selectedDate, inSameDayAs: earliest) || selectedDate < earliest
-    }
+    private var selectedDate: Date { ui.selectedDate }
 
     private var dayEvents: [AppEvent] {
         let cal = Calendar.current
@@ -558,38 +559,8 @@ struct EventLogDebugView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Button {
-                    selectedDate = DateHelpers.offsetDay(selectedDate, by: -1)
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.body.weight(.semibold))
-                }
-                .disabled(isEarliestDay)
-
-                Spacer()
-
-                DateJumpButton(
-                    label: CNDate.navLabel(selectedDate),
-                    selectedDate: $selectedDate,
-                    earliestDate: earliestDate
-                )
-
-                Spacer()
-
-                Button {
-                    selectedDate = DateHelpers.offsetDay(selectedDate, by: 1)
-                } label: {
-                    Image(systemName: "chevron.right")
-                        .font(.body.weight(.semibold))
-                }
-                .disabled(isToday)
-            }
-            .padding(.horizontal)
-            .padding(.vertical, 8)
-
             HStack(spacing: 8) {
-                Text("原始事件（\(filteredEvents.count)/\(dayEvents.count)）")
+                Text("时间线（\(filteredEvents.count)/\(dayEvents.count)）")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
 
@@ -600,7 +571,7 @@ struct EventLogDebugView: View {
                 }
             }
             .padding(.horizontal)
-            .padding(.bottom, 8)
+            .padding(.vertical, 8)
 
             List {
                 if filteredEvents.isEmpty {
@@ -792,6 +763,28 @@ else:
         print("提示：未能接入 App 合并别名（快捷指令文件结构已变），合并后旧名称新记录不会自动归并")
 
     print("已完成界面改造：固定顶部 Timekeep + 搜索框，左右两页，仅按天统计，无图表，中文星期")
+
+# =====================  版本号（每次更新请把 APP_VERSION 往上加）  =====================
+import datetime as _dt
+APP_VERSION = "1.2.0"
+APP_BUILD = _dt.datetime.now().strftime("%m%d%H%M")
+_pbx = root.parent / "Timekeep.xcodeproj" / "project.pbxproj"
+if _pbx.exists():
+    _t = _pbx.read_text(encoding="utf-8")
+    _t = _re_mod.sub(r"MARKETING_VERSION = [^;]+;", "MARKETING_VERSION = %s;" % APP_VERSION, _t)
+    _t = _re_mod.sub(r"CURRENT_PROJECT_VERSION = [^;]+;", "CURRENT_PROJECT_VERSION = %s;" % APP_BUILD, _t)
+    _pbx.write_text(_t, encoding="utf-8")
+    print("版本号已更新：%s（构建 %s）" % (APP_VERSION, APP_BUILD))
+_sg2 = _find("SetupGuideView.swift")
+if _sg2 is not None and "// Delete all data" in files[_sg2] and "CFBundleShortVersionString" not in files[_sg2]:
+    files[_sg2] = files[_sg2].replace(
+        "                    // Delete all data\n",
+        '                    Text("版本 \\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "") (\\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""))")\n'
+        "                        .font(.caption)\n"
+        "                        .foregroundStyle(.secondary)\n"
+        "                        .frame(maxWidth: .infinity)\n"
+        "                        .padding(.top, 8)\n\n"
+        "                    // Delete all data\n", 1)
 
 for p, t in files.items():
     p.write_text(t, encoding="utf-8")
