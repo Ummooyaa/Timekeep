@@ -464,12 +464,10 @@ struct EventLogDebugView: View {
     @Environment(\.modelContext) private var modelContext
     @Bindable private var ui = UIState.shared
 
-    @State private var filterByDate = false
     @State private var selectedDate = Date()
-    @State private var dayPart = DayPart.all
+    @State private var parts: Set<DayPart> = []
 
     enum DayPart: String, CaseIterable, Identifiable {
-        case all = "全天"
         case morning = "上午"
         case afternoon = "下午"
         case evening = "晚上"
@@ -478,7 +476,6 @@ struct EventLogDebugView: View {
 
         var hours: Range<Int> {
             switch self {
-            case .all: return 0..<24
             case .morning: return 0..<12
             case .afternoon: return 12..<18
             case .evening: return 18..<24
@@ -489,24 +486,39 @@ struct EventLogDebugView: View {
     private let timeFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "zh_CN")
-        f.dateFormat = "M月d日 EEE HH:mm:ss"
+        f.dateFormat = "HH:mm:ss"
         return f
     }()
 
     private var searchText: String { ui.searchText }
 
+    private var earliestDate: Date? {
+        events.last?.timestamp
+    }
+
+    private var isToday: Bool {
+        Calendar.current.isDateInToday(selectedDate)
+    }
+
+    private var isEarliestDay: Bool {
+        guard let earliest = earliestDate else { return true }
+        return Calendar.current.isDate(selectedDate, inSameDayAs: earliest) || selectedDate < earliest
+    }
+
+    private var dayEvents: [AppEvent] {
+        let cal = Calendar.current
+        return events.filter { cal.isDate($0.timestamp, inSameDayAs: selectedDate) }
+    }
+
     private var filteredEvents: [AppEvent] {
         let cal = Calendar.current
-        return events.filter { event in
+        return dayEvents.filter { event in
             if !searchText.isEmpty && !event.appName.localizedCaseInsensitiveContains(searchText) {
                 return false
             }
-            if filterByDate && !cal.isDate(event.timestamp, inSameDayAs: selectedDate) {
-                return false
-            }
-            if dayPart != .all {
+            if !parts.isEmpty {
                 let hour = cal.component(.hour, from: event.timestamp)
-                if !dayPart.hours.contains(hour) {
+                if !parts.contains(where: { $0.hours.contains(hour) }) {
                     return false
                 }
             }
@@ -515,7 +527,7 @@ struct EventLogDebugView: View {
     }
 
     private var isFiltering: Bool {
-        filterByDate || dayPart != .all || !searchText.isEmpty
+        !searchText.isEmpty || !parts.isEmpty
     }
 
     private func deleteFiltered() {
@@ -525,39 +537,72 @@ struct EventLogDebugView: View {
         try? modelContext.save()
     }
 
-    private func shiftDay(_ offset: Int) {
-        let moved = Calendar.current.date(byAdding: .day, value: offset, to: selectedDate) ?? selectedDate
-        selectedDate = min(moved, Date())
+    private func chip(_ part: DayPart) -> some View {
+        let on = parts.contains(part)
+        return Button {
+            if on {
+                parts.remove(part)
+            } else {
+                parts.insert(part)
+            }
+        } label: {
+            Text(part.rawValue)
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .foregroundStyle(on ? Color.white : Color.primary)
+                .background(on ? Color.accentColor : Color.gray.opacity(0.2), in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     var body: some View {
-        List {
-            Section("筛选") {
-                Toggle("按日期筛选", isOn: $filterByDate.animation())
-
-                if filterByDate {
-                    DatePicker("日期", selection: $selectedDate, in: ...Date(), displayedComponents: .date)
-                        .environment(\.locale, Locale(identifier: "zh_CN"))
-
-                    HStack {
-                        Button("前一天") { shiftDay(-1) }
-                        Spacer()
-                        Button("今天") { selectedDate = Date() }
-                        Spacer()
-                        Button("后一天") { shiftDay(1) }
-                    }
-                    .buttonStyle(.borderless)
+        VStack(spacing: 0) {
+            HStack {
+                Button {
+                    selectedDate = DateHelpers.offsetDay(selectedDate, by: -1)
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.body.weight(.semibold))
                 }
+                .disabled(isEarliestDay)
 
-                Picker("时段", selection: $dayPart) {
-                    ForEach(DayPart.allCases) { part in
-                        Text(part.rawValue).tag(part)
-                    }
+                Spacer()
+
+                DateJumpButton(
+                    label: CNDate.navLabel(selectedDate),
+                    selectedDate: $selectedDate,
+                    earliestDate: earliestDate
+                )
+
+                Spacer()
+
+                Button {
+                    selectedDate = DateHelpers.offsetDay(selectedDate, by: 1)
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.body.weight(.semibold))
                 }
-                .pickerStyle(.segmented)
+                .disabled(isToday)
             }
+            .padding(.horizontal)
+            .padding(.vertical, 8)
 
-            Section("原始事件（\(filteredEvents.count)/\(events.count)）") {
+            HStack(spacing: 8) {
+                Text("原始事件（\(filteredEvents.count)/\(dayEvents.count)）")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                Spacer()
+
+                ForEach(DayPart.allCases) { part in
+                    chip(part)
+                }
+            }
+            .padding(.horizontal)
+            .padding(.bottom, 8)
+
+            List {
                 if filteredEvents.isEmpty {
                     Text("没有符合条件的事件")
                         .foregroundStyle(.secondary)
@@ -598,8 +643,8 @@ struct EventLogDebugView: View {
                     }
                 }
             }
+            .listStyle(.plain)
         }
-        .listStyle(.insetGrouped)
         .alert("删除当前筛选结果？", isPresented: $ui.showDeleteConfirm) {
             if filteredEvents.isEmpty {
                 Button("好", role: .cancel) {}
@@ -613,8 +658,8 @@ struct EventLogDebugView: View {
             Text(filteredEvents.isEmpty
                  ? "当前没有符合条件的记录可删除。"
                  : (isFiltering
-                    ? "将永久删除当前筛选出的 \(filteredEvents.count) 条记录，无法撤销。"
-                    : "当前没有设置任何筛选，将永久删除全部 \(filteredEvents.count) 条记录，无法撤销。"))
+                    ? "将永久删除\(CNDate.fullLabel(selectedDate))中当前筛选出的 \(filteredEvents.count) 条记录，无法撤销。"
+                    : "将永久删除\(CNDate.fullLabel(selectedDate))的全部 \(filteredEvents.count) 条记录，无法撤销。"))
         }
     }
 }
