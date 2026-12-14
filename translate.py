@@ -128,25 +128,64 @@ final class UIState {
     var selectedDate = Date()
     var showingSetup = false
     var showDeleteConfirm = false
+    var scrollTopTick = 0
 }
 
+/// 搜索框右边的按钮：第一页是说明，第二页是删除
 struct TopRightButton: View {
     @Bindable private var ui = UIState.shared
 
     var body: some View {
-        if ui.page == 0 {
-            Button {
-                ui.showingSetup = true
-            } label: {
-                Image(systemName: "info.circle")
-            }
-        } else {
-            Button(role: .destructive) {
-                ui.showDeleteConfirm = true
-            } label: {
-                Image(systemName: "trash")
+        Group {
+            if ui.page == 0 {
+                Button {
+                    ui.showingSetup = true
+                } label: {
+                    Image(systemName: "info.circle")
+                }
+            } else {
+                Button(role: .destructive) {
+                    ui.showDeleteConfirm = true
+                } label: {
+                    Image(systemName: "trash")
+                }
             }
         }
+        .font(.title3)
+        .frame(width: 34, height: 34)
+    }
+}
+
+/// 底部：页面小圆点 + 回到顶部按钮（占独立一行，不遮挡内容）
+struct BottomBar: View {
+    @Bindable private var ui = UIState.shared
+
+    var body: some View {
+        ZStack {
+            HStack(spacing: 8) {
+                ForEach(0..<2, id: \.self) { i in
+                    Circle()
+                        .fill(i == ui.page ? Color.primary : Color.gray.opacity(0.35))
+                        .frame(width: 7, height: 7)
+                }
+            }
+
+            HStack {
+                Spacer()
+                Button {
+                    ui.scrollTopTick += 1
+                } label: {
+                    Label("顶部", systemImage: "arrow.up.to.line")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.gray.opacity(0.18), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.trailing)
+        }
+        .padding(.vertical, 6)
     }
 }
 
@@ -165,6 +204,37 @@ struct MainTabView: View {
     private var isEarliestDay: Bool {
         guard let earliest = earliestDate else { return true }
         return Calendar.current.isDate(ui.selectedDate, inSameDayAs: earliest) || ui.selectedDate < earliest
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+
+                TextField("搜索 App", text: $ui.searchText)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+
+                if !ui.searchText.isEmpty {
+                    Button {
+                        ui.searchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(Color.gray.opacity(0.15), in: RoundedRectangle(cornerRadius: 10))
+
+            TopRightButton()
+        }
+        .padding(.horizontal)
+        .padding(.top, 6)
     }
 
     private var dateBar: some View {
@@ -202,6 +272,7 @@ struct MainTabView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                searchBar
                 dateBar
 
                 TabView(selection: $ui.page) {
@@ -211,23 +282,15 @@ struct MainTabView: View {
                     EventLogDebugView()
                         .tag(1)
                 }
-                .tabViewStyle(.page(indexDisplayMode: .always))
+                .tabViewStyle(.page(indexDisplayMode: .never))
+
+                BottomBar()
             }
             .navigationDestination(for: String.self) { appName in
                 AppDetailView(appName: appName)
             }
-            .navigationTitle("Timekeep")
+            .navigationTitle("Timekeep 屏幕使用时间线")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(
-                text: $ui.searchText,
-                placement: .navigationBarDrawer(displayMode: .always),
-                prompt: "搜索 App"
-            )
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    TopRightButton()
-                }
-            }
             .sheet(isPresented: $ui.showingSetup) {
                 SetupGuideView()
             }
@@ -254,44 +317,55 @@ struct DashboardView: View {
             searchText.isEmpty || $0.appName.localizedCaseInsensitiveContains(searchText)
         }
 
-        ScrollView {
-            VStack(spacing: 20) {
-                VStack(spacing: 4) {
-                    Text("总使用时长")
-                        .font(.subheadline)
-                        .foregroundStyle(ColorGenerator.subtitleColor)
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 20) {
+                    VStack(spacing: 4) {
+                        Text("总使用时长")
+                            .font(.subheadline)
+                            .foregroundStyle(ColorGenerator.subtitleColor)
 
-                    Text(TimeFormatter.format(stats.totalScreenTime))
-                        .font(.system(size: 34, weight: .bold, design: .rounded))
-                }
-                .padding(.top, 8)
+                        Text(TimeFormatter.format(stats.totalScreenTime))
+                            .font(.system(size: 34, weight: .bold, design: .rounded))
+                    }
+                    .padding(.top, 8)
 
-                if apps.isEmpty {
-                    Text(stats.appBreakdown.isEmpty ? "这一天没有使用记录" : "没有匹配的 App")
-                        .font(.subheadline)
-                        .foregroundStyle(ColorGenerator.subtitleColor)
-                        .padding(.top, 20)
-                } else {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text("最常使用")
-                            .font(.headline)
-                            .padding(.horizontal)
-                            .padding(.bottom, 8)
+                    if apps.isEmpty {
+                        Text(stats.appBreakdown.isEmpty ? "这一天没有使用记录" : "没有匹配的 App")
+                            .font(.subheadline)
+                            .foregroundStyle(ColorGenerator.subtitleColor)
+                            .padding(.top, 20)
+                    } else {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text("最常使用")
+                                .font(.headline)
+                                .padding(.horizontal)
+                                .padding(.bottom, 8)
 
-                        let maxTime = stats.appBreakdown.first?.totalTime ?? 1
+                            let maxTime = stats.appBreakdown.first?.totalTime ?? 1
 
-                        ForEach(apps) { appStats in
-                            NavigationLink(value: appStats.appName) {
-                                AppUsageRow(stats: appStats, maxTime: maxTime)
-                                    .padding(.horizontal)
-                                    .padding(.vertical, 6)
+                            ForEach(apps) { appStats in
+                                NavigationLink(value: appStats.appName) {
+                                    AppUsageRow(stats: appStats, maxTime: maxTime)
+                                        .padding(.horizontal)
+                                        .padding(.vertical, 6)
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                 }
+                .padding(.bottom)
+                .id("dashTop")
             }
-            .padding(.bottom)
+            .scrollDismissesKeyboard(.immediately)
+            .onChange(of: UIState.shared.scrollTopTick) { _, _ in
+                if UIState.shared.page == 0 {
+                    withAnimation {
+                        proxy.scrollTo("dashTop", anchor: .top)
+                    }
+                }
+            }
         }
     }
 }
@@ -584,6 +658,7 @@ struct EventLogDebugView: View {
             .padding(.horizontal)
             .padding(.vertical, 8)
 
+            ScrollViewReader { proxy in
             List {
                 if list.isEmpty {
                     Text("没有符合条件的事件")
@@ -626,6 +701,15 @@ struct EventLogDebugView: View {
                 }
             }
             .listStyle(.plain)
+            .scrollDismissesKeyboard(.immediately)
+            .onChange(of: UIState.shared.scrollTopTick) { _, _ in
+                if UIState.shared.page == 1, let first = list.first {
+                    withAnimation {
+                        proxy.scrollTo(first.id, anchor: .top)
+                    }
+                }
+            }
+            }
         }
         .alert("删除当前筛选结果？", isPresented: $ui.showDeleteConfirm) {
             if list.isEmpty {
@@ -674,9 +758,57 @@ enum CNDate {
 enum AppAlias {
     static let key = "appAliases"
 
+    /// 内置别名：这些名字统一记成 Safari，打开 / 关闭怎么填都能配上对
+    static let builtIn: [String: String] = [
+        "Safari浏览器": "Safari",
+        "Safari 浏览器": "Safari",
+        "Safari瀏覽器": "Safari",
+        "Safari 瀏覽器": "Safari",
+    ]
+
+    /// 苹果自带 App 的中文名 -> 英文名（只用来找图标，不改显示的名字）
+    static let appleNames: [String: String] = [
+        "邮件": "Mail", "郵件": "Mail",
+        "信息": "Messages", "訊息": "Messages",
+        "日历": "Calendar", "行事曆": "Calendar",
+        "备忘录": "Notes", "備忘錄": "Notes",
+        "提醒事项": "Reminders", "提醒事項": "Reminders",
+        "地图": "Maps", "地圖": "Maps",
+        "天气": "Weather", "天氣": "Weather",
+        "相机": "Camera", "相機": "Camera",
+        "照片": "Photos",
+        "时钟": "Clock", "時鐘": "Clock",
+        "设置": "Settings", "設定": "Settings",
+        "文件": "Files", "檔案": "Files",
+        "音乐": "Music", "音樂": "Music",
+        "播客": "Podcasts",
+        "健康": "Health",
+        "钱包": "Wallet", "錢包": "Wallet",
+        "电话": "Phone", "電話": "Phone",
+        "通讯录": "Contacts", "聯絡人": "Contacts",
+        "查找": "Find My", "尋找": "Find My",
+        "快捷指令": "Shortcuts", "捷徑": "Shortcuts",
+        "语音备忘录": "Voice Memos", "語音備忘錄": "Voice Memos",
+        "家庭": "Home",
+        "健身": "Fitness",
+        "图书": "Books", "書籍": "Books",
+        "翻译": "Translate", "翻譯": "Translate",
+        "计算器": "Calculator", "計算機": "Calculator",
+        "指南针": "Compass", "指南針": "Compass",
+        "放大器": "Magnifier",
+        "测距仪": "Measure", "測距儀": "Measure",
+        "提示": "Tips",
+        "无边记": "Freeform", "無邊記": "Freeform",
+    ]
+
+    static func appleKey(_ name: String) -> String {
+        appleNames[name] ?? name
+    }
+
     static func resolve(_ name: String) -> String {
         let aliases = UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
-        return aliases[name] ?? name
+        if let mapped = aliases[name] { return mapped }
+        return builtIn[name] ?? name
     }
 
     static func add(from old: String, to new: String) {
@@ -787,6 +919,26 @@ else:
     if _pat.search(files[_sg]):
         files[_sg] = _pat.sub("", files[_sg], count=1)
 
+    # 苹果自带 App（含中文名）统一使用系统图标
+    _fe = _find("AppIconFetcher.swift")
+    if _fe is not None:
+        _t = files[_fe]
+        _pairs = [
+            ("    func sfSymbol(for appName: String) -> String? {\n        Self.sfSymbols[appName]\n    }",
+             "    func sfSymbol(for appName: String) -> String? {\n"
+             "        Self.sfSymbols[appName] ?? Self.sfSymbols[AppAlias.appleKey(AppAlias.resolve(appName))]\n    }"),
+            ("    func icon(for appName: String) -> UIImage? {\n",
+             "    func icon(for appName: String) -> UIImage? {\n        if sfSymbol(for: appName) != nil { return nil }\n"),
+            ('if Self.sfSymbols[appName] != nil || appName == "Timekeep" { return }',
+             'if sfSymbol(for: appName) != nil || appName == "Timekeep" { return }'),
+        ]
+        if all(o in _t for o, _ in _pairs):
+            for o, n in _pairs:
+                _t = _t.replace(o, n, 1)
+            files[_fe] = _t
+        else:
+            print("提示：图标文件结构已变，苹果自带 App 中文名图标补丁已跳过")
+
     # 快捷指令再用旧名称记录时，自动归到合并后的新名称
     _it = _find("LogAppEventIntent.swift")
     _old = "let appName = appName.trimmingCharacters(in: .whitespaces)"
@@ -800,7 +952,7 @@ else:
 
 # =====================  版本号（每次更新请把 APP_VERSION 往上加）  =====================
 import datetime as _dt
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.2.3"
 APP_BUILD = _dt.datetime.now().strftime("%m%d%H%M")
 _pbx = root.parent / "Timekeep.xcodeproj" / "project.pbxproj"
 if _pbx.exists():
