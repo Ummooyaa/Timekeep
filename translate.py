@@ -130,6 +130,26 @@ final class UIState {
     var showDeleteConfirm = false
 }
 
+struct TopRightButton: View {
+    @Bindable private var ui = UIState.shared
+
+    var body: some View {
+        if ui.page == 0 {
+            Button {
+                ui.showingSetup = true
+            } label: {
+                Image(systemName: "info.circle")
+            }
+        } else {
+            Button(role: .destructive) {
+                ui.showDeleteConfirm = true
+            } label: {
+                Image(systemName: "trash")
+            }
+        }
+    }
+}
+
 struct MainTabView: View {
     @Bindable private var ui = UIState.shared
     @Query(sort: \AppEvent.timestamp, order: .forward) private var events: [AppEvent]
@@ -205,19 +225,7 @@ struct MainTabView: View {
             )
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    if ui.page == 0 {
-                        Button {
-                            ui.showingSetup = true
-                        } label: {
-                            Image(systemName: "info.circle")
-                        }
-                    } else {
-                        Button(role: .destructive) {
-                            ui.showDeleteConfirm = true
-                        } label: {
-                            Image(systemName: "trash")
-                        }
-                    }
+                    TopRightButton()
                 }
             }
             .sheet(isPresented: $ui.showingSetup) {
@@ -234,24 +242,18 @@ import SwiftData
 struct DashboardView: View {
     @Query(sort: \AppEvent.timestamp, order: .forward) private var events: [AppEvent]
 
-    private var selectedDate: Date { UIState.shared.selectedDate }
-    private var searchText: String { UIState.shared.searchText }
-
-    private var allSessions: [Session] {
-        SessionComputer.computeSessions(from: Array(events))
-    }
-
-    private var stats: PeriodStats {
-        StatsCalculator.stats(for: StatsCalculator.sessions(for: selectedDate, in: allSessions))
-    }
-
-    private var filteredApps: [AppUsageStats] {
-        stats.appBreakdown.filter {
-            searchText.isEmpty || $0.appName.localizedCaseInsensitiveContains(searchText)
-        }
+    private func computeStats() -> PeriodStats {
+        let all = SessionCache.sessions(from: Array(events))
+        return StatsCalculator.stats(for: StatsCalculator.sessions(for: UIState.shared.selectedDate, in: all))
     }
 
     var body: some View {
+        let stats = computeStats()
+        let searchText = UIState.shared.searchText
+        let apps = stats.appBreakdown.filter {
+            searchText.isEmpty || $0.appName.localizedCaseInsensitiveContains(searchText)
+        }
+
         ScrollView {
             VStack(spacing: 20) {
                 VStack(spacing: 4) {
@@ -264,7 +266,7 @@ struct DashboardView: View {
                 }
                 .padding(.top, 8)
 
-                if filteredApps.isEmpty {
+                if apps.isEmpty {
                     Text(stats.appBreakdown.isEmpty ? "这一天没有使用记录" : "没有匹配的 App")
                         .font(.subheadline)
                         .foregroundStyle(ColorGenerator.subtitleColor)
@@ -278,7 +280,7 @@ struct DashboardView: View {
 
                         let maxTime = stats.appBreakdown.first?.totalTime ?? 1
 
-                        ForEach(filteredApps) { appStats in
+                        ForEach(apps) { appStats in
                             NavigationLink(value: appStats.appName) {
                                 AppUsageRow(stats: appStats, maxTime: maxTime)
                                     .padding(.horizontal)
@@ -313,7 +315,7 @@ struct AppDetailView: View {
     }
 
     private var allSessions: [Session] {
-        SessionComputer.computeSessions(from: Array(events))
+        SessionCache.sessions(from: Array(events))
     }
 
     private var appSessions: [Session] {
@@ -503,18 +505,26 @@ struct EventLogDebugView: View {
         return f
     }()
 
-    private var searchText: String { ui.searchText }
-    private var selectedDate: Date { ui.selectedDate }
-
-    private var dayEvents: [AppEvent] {
+    /// 事件按时间倒序，所以只扫描到所选日期为止，不用逐条比较日历
+    private func eventsOfDay(_ date: Date) -> [AppEvent] {
         let cal = Calendar.current
-        return events.filter { cal.isDate($0.timestamp, inSameDayAs: selectedDate) }
+        let start = cal.startOfDay(for: date)
+        let end = cal.date(byAdding: .day, value: 1, to: start) ?? start
+        var result: [AppEvent] = []
+        for event in events {
+            let t = event.timestamp
+            if t >= end { continue }
+            if t < start { break }
+            result.append(event)
+        }
+        return result
     }
 
-    private var filteredEvents: [AppEvent] {
+    private func applyFilters(_ day: [AppEvent]) -> [AppEvent] {
         let cal = Calendar.current
-        return dayEvents.filter { event in
-            if !searchText.isEmpty && !event.appName.localizedCaseInsensitiveContains(searchText) {
+        let query = ui.searchText
+        return day.filter { event in
+            if !query.isEmpty && !event.appName.localizedCaseInsensitiveContains(query) {
                 return false
             }
             if !parts.isEmpty {
@@ -527,12 +537,8 @@ struct EventLogDebugView: View {
         }
     }
 
-    private var isFiltering: Bool {
-        !searchText.isEmpty || !parts.isEmpty
-    }
-
-    private func deleteFiltered() {
-        for event in filteredEvents {
+    private func deleteAll(_ list: [AppEvent]) {
+        for event in list {
             modelContext.delete(event)
         }
         try? modelContext.save()
@@ -558,9 +564,14 @@ struct EventLogDebugView: View {
     }
 
     var body: some View {
+        let day = eventsOfDay(ui.selectedDate)
+        let list = applyFilters(day)
+        let isFiltering = !ui.searchText.isEmpty || !parts.isEmpty
+        let dayLabel = CNDate.fullLabel(ui.selectedDate)
+
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Text("时间线（\(filteredEvents.count)/\(dayEvents.count)）")
+                Text("时间线（\(list.count)/\(day.count)）")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
 
@@ -574,12 +585,12 @@ struct EventLogDebugView: View {
             .padding(.vertical, 8)
 
             List {
-                if filteredEvents.isEmpty {
+                if list.isEmpty {
                     Text("没有符合条件的事件")
                         .foregroundStyle(.secondary)
                 }
 
-                ForEach(filteredEvents, id: \.id) { event in
+                ForEach(list, id: \.id) { event in
                     HStack(spacing: 12) {
                         AppIconSquare(appName: event.appName, size: 36)
 
@@ -617,20 +628,20 @@ struct EventLogDebugView: View {
             .listStyle(.plain)
         }
         .alert("删除当前筛选结果？", isPresented: $ui.showDeleteConfirm) {
-            if filteredEvents.isEmpty {
+            if list.isEmpty {
                 Button("好", role: .cancel) {}
             } else {
-                Button("删除 \(filteredEvents.count) 条", role: .destructive) {
-                    deleteFiltered()
+                Button("删除 \(list.count) 条", role: .destructive) {
+                    deleteAll(list)
                 }
                 Button("取消", role: .cancel) {}
             }
         } message: {
-            Text(filteredEvents.isEmpty
+            Text(list.isEmpty
                  ? "当前没有符合条件的记录可删除。"
                  : (isFiltering
-                    ? "将永久删除\(CNDate.fullLabel(selectedDate))中当前筛选出的 \(filteredEvents.count) 条记录，无法撤销。"
-                    : "将永久删除\(CNDate.fullLabel(selectedDate))的全部 \(filteredEvents.count) 条记录，无法撤销。"))
+                    ? "将永久删除\(dayLabel)中当前筛选出的 \(list.count) 条记录，无法撤销。"
+                    : "将永久删除\(dayLabel)的全部 \(list.count) 条记录，无法撤销。"))
         }
     }
 }
@@ -675,6 +686,29 @@ enum AppAlias {
         }
         aliases[old] = new
         UserDefaults.standard.set(aliases, forKey: key)
+        SessionCache.invalidate()
+    }
+}
+
+enum SessionCache {
+    private static var key = ""
+    private static var cached: [Session] = []
+
+    static func invalidate() {
+        key = ""
+    }
+
+    static func sessions(from events: [AppEvent]) -> [Session] {
+        let first = events.first?.timestamp.timeIntervalSince1970 ?? 0
+        let last = events.last?.timestamp.timeIntervalSince1970 ?? 0
+        let k = "\(events.count)|\(first)|\(last)"
+        if k == key {
+            return cached
+        }
+        let result = SessionComputer.computeSessions(from: events)
+        cached = result
+        key = k
+        return result
     }
 }
 
@@ -766,7 +800,7 @@ else:
 
 # =====================  版本号（每次更新请把 APP_VERSION 往上加）  =====================
 import datetime as _dt
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 APP_BUILD = _dt.datetime.now().strftime("%m%d%H%M")
 _pbx = root.parent / "Timekeep.xcodeproj" / "project.pbxproj"
 if _pbx.exists():
