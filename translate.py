@@ -107,18 +107,366 @@ for old, new in R:
         changed += hit
     else:
         print("未找到（可能版本已变）:", old[:60])
-EVENT_LOG_VIEW = r'''import SwiftUI
+
+
+def _find(name):
+    return next((q for q in files if q.name == name), None)
+
+
+# =====================  Swift 源码模板  =====================
+
+MAIN_TAB_VIEW = r"""import SwiftUI
+import Observation
+
+@Observable
+final class UIState {
+    static let shared = UIState()
+
+    var searchText = ""
+    var page = 0
+    var showingSetup = false
+    var showDeleteConfirm = false
+}
+
+struct MainTabView: View {
+    @Bindable private var ui = UIState.shared
+
+    var body: some View {
+        NavigationStack {
+            TabView(selection: $ui.page) {
+                DashboardView()
+                    .tag(0)
+
+                EventLogDebugView()
+                    .tag(1)
+            }
+            .tabViewStyle(.page(indexDisplayMode: .always))
+            .navigationDestination(for: String.self) { appName in
+                AppDetailView(appName: appName)
+            }
+            .navigationTitle("Timekeep")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(
+                text: $ui.searchText,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: "搜索 App"
+            )
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    if ui.page == 0 {
+                        Button {
+                            ui.showingSetup = true
+                        } label: {
+                            Image(systemName: "info.circle")
+                        }
+                    } else {
+                        Button(role: .destructive) {
+                            ui.showDeleteConfirm = true
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                    }
+                }
+            }
+            .sheet(isPresented: $ui.showingSetup) {
+                SetupGuideView()
+            }
+        }
+    }
+}
+"""
+
+DASHBOARD_VIEW = r"""import SwiftUI
+import SwiftData
+
+struct DashboardView: View {
+    @Query(sort: \AppEvent.timestamp, order: .forward) private var events: [AppEvent]
+    @State private var selectedDate: Date = .now
+
+    private var searchText: String { UIState.shared.searchText }
+
+    private var earliestDate: Date? {
+        events.first?.timestamp
+    }
+
+    private var allSessions: [Session] {
+        SessionComputer.computeSessions(from: Array(events))
+    }
+
+    private var stats: PeriodStats {
+        StatsCalculator.stats(for: StatsCalculator.sessions(for: selectedDate, in: allSessions))
+    }
+
+    private var filteredApps: [AppUsageStats] {
+        stats.appBreakdown.filter {
+            searchText.isEmpty || $0.appName.localizedCaseInsensitiveContains(searchText)
+        }
+    }
+
+    private var isToday: Bool {
+        Calendar.current.isDateInToday(selectedDate)
+    }
+
+    private var isEarliestDay: Bool {
+        guard let earliest = earliestDate else { return true }
+        return Calendar.current.isDate(selectedDate, inSameDayAs: earliest) || selectedDate < earliest
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 20) {
+                HStack {
+                    Button {
+                        selectedDate = DateHelpers.offsetDay(selectedDate, by: -1)
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.body.weight(.semibold))
+                    }
+                    .disabled(isEarliestDay)
+
+                    Spacer()
+
+                    DateJumpButton(
+                        label: CNDate.navLabel(selectedDate),
+                        selectedDate: $selectedDate,
+                        earliestDate: earliestDate
+                    )
+
+                    Spacer()
+
+                    Button {
+                        selectedDate = DateHelpers.offsetDay(selectedDate, by: 1)
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.body.weight(.semibold))
+                    }
+                    .disabled(isToday)
+                }
+                .padding(.horizontal)
+
+                VStack(spacing: 4) {
+                    Text("总使用时长")
+                        .font(.subheadline)
+                        .foregroundStyle(ColorGenerator.subtitleColor)
+
+                    Text(TimeFormatter.format(stats.totalScreenTime))
+                        .font(.system(size: 34, weight: .bold, design: .rounded))
+                }
+
+                if filteredApps.isEmpty {
+                    Text(stats.appBreakdown.isEmpty ? "这一天没有使用记录" : "没有匹配的 App")
+                        .font(.subheadline)
+                        .foregroundStyle(ColorGenerator.subtitleColor)
+                        .padding(.top, 20)
+                } else {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("最常使用")
+                            .font(.headline)
+                            .padding(.horizontal)
+                            .padding(.bottom, 8)
+
+                        let maxTime = stats.appBreakdown.first?.totalTime ?? 1
+
+                        ForEach(filteredApps) { appStats in
+                            NavigationLink(value: appStats.appName) {
+                                AppUsageRow(stats: appStats, maxTime: maxTime)
+                                    .padding(.horizontal)
+                                    .padding(.vertical, 6)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            .padding(.vertical)
+        }
+    }
+}
+"""
+
+APP_DETAIL_VIEW = r"""import SwiftUI
+import SwiftData
+
+struct AppDetailView: View {
+    let appName: String
+
+    @Environment(\.modelContext) private var modelContext
+    @Environment(\.dismiss) private var dismiss
+    @Query(sort: \AppEvent.timestamp, order: .forward) private var events: [AppEvent]
+    @State private var selectedDate: Date = .now
+    @State private var showingRename = false
+    @State private var newName = ""
+
+    private var earliestDate: Date? {
+        events.first?.timestamp
+    }
+
+    private var allSessions: [Session] {
+        SessionComputer.computeSessions(from: Array(events))
+    }
+
+    private var appSessions: [Session] {
+        StatsCalculator.sessions(for: appName, in: allSessions)
+    }
+
+    private var daySessions: [Session] {
+        StatsCalculator.sessions(for: selectedDate, in: appSessions)
+    }
+
+    private var stats: PeriodStats {
+        StatsCalculator.stats(for: daySessions)
+    }
+
+    private var appColor: Color {
+        ColorGenerator.color(for: appName)
+    }
+
+    private var sortedSessions: [Session] {
+        daySessions.sorted { $0.startTime > $1.startTime }
+    }
+
+    private var isToday: Bool {
+        Calendar.current.isDateInToday(selectedDate)
+    }
+
+    private var isEarliestDay: Bool {
+        guard let earliest = earliestDate else { return true }
+        return Calendar.current.isDate(selectedDate, inSameDayAs: earliest) || selectedDate < earliest
+    }
+
+    private var averageSessionText: String {
+        guard !daySessions.isEmpty else { return "—" }
+        let total = daySessions.compactMap(\.duration).reduce(0, +)
+        let avg = total / Double(daySessions.count)
+        return TimeFormatter.format(avg)
+    }
+
+    private func renameApp(to rawName: String) {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != appName else { return }
+        for event in events where event.appName == appName {
+            event.appName = name
+        }
+        try? modelContext.save()
+        AppAlias.add(from: appName, to: name)
+        dismiss()
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 20) {
+                HStack {
+                    Button {
+                        selectedDate = DateHelpers.offsetDay(selectedDate, by: -1)
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.body.weight(.semibold))
+                    }
+                    .disabled(isEarliestDay)
+
+                    Spacer()
+
+                    DateJumpButton(
+                        label: CNDate.navLabel(selectedDate),
+                        selectedDate: $selectedDate,
+                        earliestDate: earliestDate
+                    )
+
+                    Spacer()
+
+                    Button {
+                        selectedDate = DateHelpers.offsetDay(selectedDate, by: 1)
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.body.weight(.semibold))
+                    }
+                    .disabled(isToday)
+                }
+                .padding(.horizontal)
+
+                VStack(spacing: 4) {
+                    Text("总使用时长")
+                        .font(.subheadline)
+                        .foregroundStyle(ColorGenerator.subtitleColor)
+
+                    Text(TimeFormatter.format(stats.totalScreenTime))
+                        .font(.system(size: 34, weight: .bold, design: .rounded))
+                }
+
+                HStack(spacing: 12) {
+                    summaryCard(label: "使用次数", value: "\(daySessions.count)")
+                    summaryCard(label: "平均时长", value: averageSessionText)
+                }
+                .padding(.horizontal)
+
+                if sortedSessions.isEmpty {
+                    Text("这一天没有使用记录")
+                        .font(.subheadline)
+                        .foregroundStyle(ColorGenerator.subtitleColor)
+                        .padding(.top, 10)
+                } else {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("使用记录")
+                            .font(.headline)
+                            .padding(.horizontal)
+                            .padding(.bottom, 8)
+
+                        ForEach(sortedSessions) { session in
+                            SessionRow(session: session, color: appColor)
+                                .padding(.horizontal)
+                        }
+                    }
+                }
+            }
+            .padding(.vertical)
+        }
+        .navigationTitle(appName)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    newName = appName
+                    showingRename = true
+                } label: {
+                    Image(systemName: "pencil")
+                }
+            }
+        }
+        .alert("重命名 / 合并 App", isPresented: $showingRename) {
+            TextField("新名称", text: $newName)
+            Button("确定") { renameApp(to: newName) }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("改成已有的 App 名称，就会把两者的记录合并。之后快捷指令再用旧名称记录，也会自动归到新名称。")
+        }
+    }
+
+    private func summaryCard(label: String, value: String) -> some View {
+        VStack(spacing: 4) {
+            Text(value)
+                .font(.title3.weight(.semibold))
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(ColorGenerator.subtitleColor)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+"""
+
+EVENT_LOG_VIEW = r"""import SwiftUI
 import SwiftData
 
 struct EventLogDebugView: View {
     @Query(sort: \AppEvent.timestamp, order: .reverse) private var events: [AppEvent]
-
     @Environment(\.modelContext) private var modelContext
+    @Bindable private var ui = UIState.shared
 
     @State private var filterByDate = false
     @State private var selectedDate = Date()
     @State private var dayPart = DayPart.all
-    @State private var searchText = ""
 
     enum DayPart: String, CaseIterable, Identifiable {
         case all = "全天"
@@ -140,9 +488,12 @@ struct EventLogDebugView: View {
 
     private let timeFormatter: DateFormatter = {
         let f = DateFormatter()
-        f.dateFormat = "M月d日 HH:mm:ss"
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M月d日 EEE HH:mm:ss"
         return f
     }()
+
+    private var searchText: String { ui.searchText }
 
     private var filteredEvents: [AppEvent] {
         let cal = Calendar.current
@@ -163,6 +514,17 @@ struct EventLogDebugView: View {
         }
     }
 
+    private var isFiltering: Bool {
+        filterByDate || dayPart != .all || !searchText.isEmpty
+    }
+
+    private func deleteFiltered() {
+        for event in filteredEvents {
+            modelContext.delete(event)
+        }
+        try? modelContext.save()
+    }
+
     private func shiftDay(_ offset: Int) {
         let moved = Calendar.current.date(byAdding: .day, value: offset, to: selectedDate) ?? selectedDate
         selectedDate = min(moved, Date())
@@ -175,6 +537,7 @@ struct EventLogDebugView: View {
 
                 if filterByDate {
                     DatePicker("日期", selection: $selectedDate, in: ...Date(), displayedComponents: .date)
+                        .environment(\.locale, Locale(identifier: "zh_CN"))
 
                     HStack {
                         Button("前一天") { shiftDay(-1) }
@@ -237,27 +600,67 @@ struct EventLogDebugView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索 App")
-        .navigationTitle("原始事件")
-        .navigationBarTitleDisplayMode(.inline)
+        .alert("删除当前筛选结果？", isPresented: $ui.showDeleteConfirm) {
+            if filteredEvents.isEmpty {
+                Button("好", role: .cancel) {}
+            } else {
+                Button("删除 \(filteredEvents.count) 条", role: .destructive) {
+                    deleteFiltered()
+                }
+                Button("取消", role: .cancel) {}
+            }
+        } message: {
+            Text(filteredEvents.isEmpty
+                 ? "当前没有符合条件的记录可删除。"
+                 : (isFiltering
+                    ? "将永久删除当前筛选出的 \(filteredEvents.count) 条记录，无法撤销。"
+                    : "当前没有设置任何筛选，将永久删除全部 \(filteredEvents.count) 条记录，无法撤销。"))
+        }
     }
 }
-'''
+"""
 
-# ---- 功能修改：在主页最右边加一页“原始事件”，在每日统计页继续左滑即可打开 ----
-import re
-tab = next((p for p in files if p.name == "MainTabView.swift"), None)
-if tab is not None and "EventLogDebugView" not in files[tab]:
-    pat = re.compile(r"\}(\s*)\.tabViewStyle\(\.page")
-    if pat.search(files[tab]):
-        files[tab] = pat.sub(
-            lambda m: "\n            NavigationStack {\n                EventLogDebugView()\n            }\n        }"
-                      + m.group(1) + ".tabViewStyle(.page", files[tab], count=1)
-        print("已添加：主页左滑进入“原始事件”页")
-    else:
-        print("未能添加原始事件页（MainTabView 结构已变）")
+DATE_EXTRA = r"""
 
-DATE_JUMP_VIEW = r'''
+enum CNDate {
+    static let locale = Locale(identifier: "zh_CN")
+
+    /// 例如 "12月14日 星期一"（不是今年则带年份）
+    static func fullLabel(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = locale
+        let sameYear = Calendar.current.isDate(date, equalTo: Date(), toGranularity: .year)
+        f.dateFormat = sameYear ? "M月d日 EEEE" : "yyyy年M月d日 EEEE"
+        return f.string(from: date)
+    }
+
+    /// 例如 "今天 · 12月14日 星期一"
+    static func navLabel(_ date: Date) -> String {
+        let cal = Calendar.current
+        let base = fullLabel(date)
+        if cal.isDateInToday(date) { return "今天 · " + base }
+        if cal.isDateInYesterday(date) { return "昨天 · " + base }
+        return base
+    }
+}
+
+enum AppAlias {
+    static let key = "appAliases"
+
+    static func resolve(_ name: String) -> String {
+        let aliases = UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
+        return aliases[name] ?? name
+    }
+
+    static func add(from old: String, to new: String) {
+        var aliases = UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
+        for (k, v) in aliases where v == old {
+            aliases[k] = new
+        }
+        aliases[old] = new
+        UserDefaults.standard.set(aliases, forKey: key)
+    }
+}
 
 struct DateJumpButton: View {
     let label: String
@@ -287,6 +690,7 @@ struct DateJumpButton: View {
             NavigationStack {
                 DatePicker("选择日期", selection: $selectedDate, in: range, displayedComponents: .date)
                     .datePickerStyle(.graphical)
+                    .environment(\.locale, Locale(identifier: "zh_CN"))
                     .padding()
                     .frame(maxHeight: .infinity, alignment: .top)
                     .navigationTitle("选择日期")
@@ -304,286 +708,45 @@ struct DateJumpButton: View {
         }
     }
 }
-'''
+"""
 
-# ---- 功能修改：点日期标签弹出日历选日期 ----
-_pat3 = _re_mod.compile(r"Text\(periodLabel\)\s*\.font\(\.subheadline\.weight\(\.medium\)\)")
-_done = 0
-for _name in ("DashboardView.swift", "AppDetailView.swift"):
-    _f = next((q for q in files if q.name == _name), None)
-    if _f is not None and _pat3.search(files[_f]):
-        files[_f] = _pat3.sub(
-            "DateJumpButton(label: periodLabel, selectedDate: $selectedDate, earliestDate: earliestDate)",
-            files[_f], count=1)
-        _done += 1
-_dh = next((q for q in files if q.name == "DateHelpers.swift"), None)
-if _dh is not None and _done:
-    files[_dh] = "import SwiftUI\n" + files[_dh] + DATE_JUMP_VIEW
-    print("已添加：点日期弹出日历选日期（%d 个页面）" % _done)
+# =====================  兼容性检查 + 应用  =====================
+_need = ["func computeSessions(from", "func sessions(for date:", "func sessions(for appName:",
+         "func stats(for sessions:", "AppUsageStats", "struct AppUsageRow", "struct SessionRow",
+         "struct AppIconSquare", "ColorGenerator", "TimeFormatter", "struct SetupGuideView",
+         "struct DashboardView", "struct AppDetailView", "struct MainTabView", "struct EventLogDebugView"]
+_targets = ["MainTabView.swift", "DashboardView.swift", "AppDetailView.swift",
+            "EventLogDebugView.swift", "DateHelpers.swift", "SetupGuideView.swift"]
+_all = "\n".join(files.values())
+_missing = [k for k in _need if k not in _all]
+_absent = [n for n in _targets if _find(n) is None]
+
+if _missing or _absent:
+    print("【警告】源码结构与预期不符，已跳过界面改造，只做了文字汉化：", _missing, _absent)
 else:
-    print("未能添加日历选日期（页面结构已变）")
+    files[_find("MainTabView.swift")] = MAIN_TAB_VIEW
+    files[_find("DashboardView.swift")] = DASHBOARD_VIEW
+    files[_find("AppDetailView.swift")] = APP_DETAIL_VIEW
+    files[_find("EventLogDebugView.swift")] = EVENT_LOG_VIEW
+    _dh = _find("DateHelpers.swift")
+    files[_dh] = "import SwiftUI\n" + files[_dh] + DATE_EXTRA
 
-MAIN_TAB_VIEW = r'''import SwiftUI
+    # 设置指南里删除“查看原始事件”按钮
+    _sg = _find("SetupGuideView.swift")
+    _pat = _re_mod.compile(r"\n[ \t]*// Debug: raw event log\s*NavigationLink \{.*?\.padding\(\.top, 8\)", _re_mod.S)
+    if _pat.search(files[_sg]):
+        files[_sg] = _pat.sub("", files[_sg], count=1)
 
-struct MainTabView: View {
-    var body: some View {
-        TabView {
-            NavigationStack {
-                DashboardView()
-                    .navigationDestination(for: String.self) { appName in
-                        AppDetailView(appName: appName)
-                    }
-            }
-
-            NavigationStack {
-                EventLogDebugView()
-            }
-        }
-        .tabViewStyle(.page(indexDisplayMode: .always))
-    }
-}
-'''
-
-# ---- 功能修改：去掉“活动记录”页，主页只剩 所有 App + 原始事件；ⓘ 设置指南按钮移到“所有 App”页 ----
-_mt = next((q for q in files if q.name == "MainTabView.swift"), None)
-_dv = next((q for q in files if q.name == "DashboardView.swift"), None)
-if _mt is not None and _dv is not None:
-    _t = files[_dv]
-    _a = "    @State private var selectedDate: Date = .now\n"
-    _b = _re_mod.compile(r"\.navigationBarTitleDisplayMode\(\.inline\)")
-    if _a in _t and _b.search(_t) and "showingSetup" not in _t:
-        _t = _t.replace(_a, _a + "    @State private var showingSetup = false\n    @State private var searchText = \"\"\n", 1)
-        _t = _t.replace(
-            "ForEach(stats.appBreakdown) { appStats in",
-            "ForEach(stats.appBreakdown.filter { searchText.isEmpty || $0.appName.localizedCaseInsensitiveContains(searchText) }) { appStats in", 1)
-        _t = _b.sub(
-            ".navigationBarTitleDisplayMode(.inline)\n"
-            "        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: \"搜索 App\")\n"
-            "        .toolbar {\n"
-            "            ToolbarItem(placement: .topBarTrailing) {\n"
-            "                Button {\n"
-            "                    showingSetup = true\n"
-            "                } label: {\n"
-            "                    Image(systemName: \"info.circle\")\n"
-            "                }\n"
-            "            }\n"
-            "        }\n"
-            "        .sheet(isPresented: $showingSetup) {\n"
-            "            SetupGuideView()\n"
-            "        }", _t, count=1)
-        files[_dv] = _t
-        files[_mt] = MAIN_TAB_VIEW
-        print("已删除：活动记录页（ⓘ 设置指南按钮已移到“所有 App”页）")
+    # 快捷指令再用旧名称记录时，自动归到合并后的新名称
+    _it = _find("LogAppEventIntent.swift")
+    _old = "let appName = appName.trimmingCharacters(in: .whitespaces)"
+    if _it is not None and _old in files[_it]:
+        files[_it] = files[_it].replace(
+            _old, "let appName = AppAlias.resolve(appName.trimmingCharacters(in: .whitespaces))", 1)
     else:
-        print("未能删除活动记录页（统计页结构已变，已保留原样）")
+        print("提示：未能接入 App 合并别名（快捷指令文件结构已变），合并后旧名称新记录不会自动归并")
 
-# ---- 功能修改：删除设置指南里的“查看原始事件”入口（已移到主页左滑页）----
-import re as _re
-sg = next((p for p in files if p.name == "SetupGuideView.swift"), None)
-if sg is not None:
-    pat2 = _re.compile(r"\n[ \t]*// Debug: raw event log\s*NavigationLink \{.*?\.padding\(\.top, 8\)", _re.S)
-    if pat2.search(files[sg]):
-        files[sg] = pat2.sub("", files[sg], count=1)
-        print("已删除：设置指南里的“查看原始事件”按钮")
-    else:
-        print("未能删除设置指南里的按钮（结构已变）")
-
-# ---- 新功能：App 重命名/合并、批量删除、图表点选、与前一天对比 ----
-APP_ALIAS_SWIFT = r'''
-
-enum AppAlias {
-    static let key = "appAliases"
-
-    static func resolve(_ name: String) -> String {
-        let aliases = UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
-        return aliases[name] ?? name
-    }
-
-    static func add(from old: String, to new: String) {
-        var aliases = UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
-        for (k, v) in aliases where v == old {
-            aliases[k] = new
-        }
-        aliases[old] = new
-        UserDefaults.standard.set(aliases, forKey: key)
-    }
-}
-'''
-
-def _patch(name, pairs):
-    f = next((q for q in files if q.name == name), None)
-    if f is None:
-        print("未找到文件:", name)
-        return False
-    t = files[f]
-    for old, new in pairs:
-        if old not in t:
-            print("补丁未匹配（已跳过整个文件）:", name, "|", old.strip()[:40])
-            return False
-        t = t.replace(old, new, 1)
-    files[f] = t
-    return True
-
-# 1) App 重命名 / 合并（在单个 App 详情页右上角的铅笔按钮）
-_dh = next((q for q in files if q.name == "DateHelpers.swift"), None)
-if _dh is not None and "enum AppAlias" not in files[_dh]:
-    files[_dh] += APP_ALIAS_SWIFT
-_ok1 = _dh is not None and _patch("AppDetailView.swift", [
-    ("    let appName: String\n",
-     "    let appName: String\n"
-     "    @Environment(\\.modelContext) private var modelContext\n"
-     "    @Environment(\\.dismiss) private var dismiss\n"
-     "    @State private var showingRename = false\n"
-     "    @State private var newName = \"\"\n"),
-    ("    var body: some View {\n",
-     "    private func renameApp(to rawName: String) {\n"
-     "        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)\n"
-     "        guard !name.isEmpty, name != appName else { return }\n"
-     "        for event in events where event.appName == appName {\n"
-     "            event.appName = name\n"
-     "        }\n"
-     "        try? modelContext.save()\n"
-     "        AppAlias.add(from: appName, to: name)\n"
-     "        dismiss()\n"
-     "    }\n\n"
-     "    var body: some View {\n"),
-    ("        .navigationTitle(appName)\n",
-     "        .navigationTitle(appName)\n"
-     "        .toolbar {\n"
-     "            ToolbarItem(placement: .topBarTrailing) {\n"
-     "                Button {\n"
-     "                    newName = appName\n"
-     "                    showingRename = true\n"
-     "                } label: {\n"
-     "                    Image(systemName: \"pencil\")\n"
-     "                }\n"
-     "            }\n"
-     "        }\n"
-     "        .alert(\"重命名 / 合并 App\", isPresented: $showingRename) {\n"
-     "            TextField(\"新名称\", text: $newName)\n"
-     "            Button(\"确定\") { renameApp(to: newName) }\n"
-     "            Button(\"取消\", role: .cancel) {}\n"
-     "        } message: {\n"
-     "            Text(\"改成已有的 App 名称，就会把两者的记录合并。之后快捷指令再用旧名称记录，也会自动归到新名称。\")\n"
-     "        }\n"),
-])
-if _ok1:
-    _patch("LogAppEventIntent.swift", [
-        ("let appName = appName.trimmingCharacters(in: .whitespaces)",
-         "let appName = AppAlias.resolve(appName.trimmingCharacters(in: .whitespaces))"),
-    ])
-    print("已添加：App 重命名 / 合并（详情页右上角铅笔）")
-
-# 2) 统计页：和前一天（上周）对比
-if _patch("DashboardView.swift", [
-    ("    var body: some View {\n",
-     "    private var previousPeriodSessions: [Session] {\n"
-     "        switch mode {\n"
-     "        case .daily:\n"
-     "            return StatsCalculator.sessions(for: DateHelpers.offsetDay(selectedDate, by: -1), in: allSessions)\n"
-     "        case .weekly:\n"
-     "            return StatsCalculator.sessions(forWeekOf: DateHelpers.offsetWeek(selectedDate, by: -1), in: allSessions)\n"
-     "        }\n"
-     "    }\n\n"
-     "    private var compareText: (text: String, isUp: Bool)? {\n"
-     "        let previous = StatsCalculator.stats(for: previousPeriodSessions).totalScreenTime\n"
-     "        guard let change = StatsCalculator.percentChange(current: stats.totalScreenTime, previous: previous) else { return nil }\n"
-     "        let word = mode == .daily ? \"前一天\" : \"上一周\"\n"
-     "        let arrow = change > 0 ? \"↑\" : \"↓\"\n"
-     "        return (\"较\\(word) \\(arrow)\\(abs(Int(change)))%（\\(word) \\(TimeFormatter.format(previous))）\", change > 0)\n"
-     "    }\n\n"
-     "    var body: some View {\n"),
-    (".font(.system(size: 34, weight: .bold, design: .rounded))\n",
-     ".font(.system(size: 34, weight: .bold, design: .rounded))\n\n"
-     "                    if let compare = compareText {\n"
-     "                        Text(compare.text)\n"
-     "                            .font(.caption)\n"
-     "                            .foregroundStyle(compare.isUp ? .red : .green)\n"
-     "                    }\n"),
-]):
-    print("已添加：统计页与前一天（上周）对比")
-
-# 3) 图表：点按柱子显示具体数值
-if _patch("UsageBarChart.swift", [
-    ("    var accentColor: Color = .blue\n",
-     "    var accentColor: Color = .blue\n    @State private var selectedX: Int? = nil\n"),
-    ("        .frame(height: 180)\n",
-     "        .chartXSelection(value: $selectedX)\n"
-     "        .overlay(alignment: .topLeading) {\n"
-     "            if let x = selectedX {\n"
-     "                Text(selectionText(x))\n"
-     "                    .font(.caption.weight(.semibold))\n"
-     "                    .padding(.horizontal, 8)\n"
-     "                    .padding(.vertical, 4)\n"
-     "                    .background(.thinMaterial, in: Capsule())\n"
-     "            }\n"
-     "        }\n"
-     "        .frame(height: 180)\n"),
-    ("    private func hourLabel(_ hour: Int) -> String {\n",
-     "    private func selectionText(_ x: Int) -> String {\n"
-     "        switch mode {\n"
-     "        case .daily:\n"
-     "            guard (0...23).contains(x) else { return \"\" }\n"
-     "            return \"\\(x)时　\\(TimeFormatter.format(hourlyData[x] ?? 0))\"\n"
-     "        case .weekly:\n"
-     "            guard (1...7).contains(x) else { return \"\" }\n"
-     "            return \"周\\(weekdayLabel(x))　\\(TimeFormatter.format(dailyData[x] ?? 0))\"\n"
-     "        }\n"
-     "    }\n\n"
-     "    private func hourLabel(_ hour: Int) -> String {\n"),
-]):
-    print("已添加：图表点按显示具体数值")
-
-# 4) 原始事件页：一键删除当前筛选结果
-def _ev(old, new):
-    global EVENT_LOG_VIEW
-    assert old in EVENT_LOG_VIEW, old[:40]
-    EVENT_LOG_VIEW = EVENT_LOG_VIEW.replace(old, new, 1)
-_ev('    @State private var searchText = ""\n',
-    '    @State private var searchText = ""\n    @State private var showDeleteConfirm = false\n')
-_ev('    private func shiftDay(_ offset: Int) {',
-    '''    private var isFiltering: Bool {
-        filterByDate || dayPart != .all || !searchText.isEmpty
-    }
-
-    private func deleteFiltered() {
-        for event in filteredEvents {
-            modelContext.delete(event)
-        }
-        try? modelContext.save()
-    }
-
-    private func shiftDay(_ offset: Int) {''')
-_ev('        .navigationTitle("原始事件")\n        .navigationBarTitleDisplayMode(.inline)',
-    '''        .navigationTitle("原始事件")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(role: .destructive) {
-                    showDeleteConfirm = true
-                } label: {
-                    Image(systemName: "trash")
-                }
-                .disabled(filteredEvents.isEmpty)
-            }
-        }
-        .alert("删除当前筛选结果？", isPresented: $showDeleteConfirm) {
-            Button("删除 \\(filteredEvents.count) 条", role: .destructive) {
-                deleteFiltered()
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text(isFiltering
-                 ? "将永久删除当前筛选出的 \\(filteredEvents.count) 条记录，无法撤销。"
-                 : "当前没有设置任何筛选，将永久删除全部 \\(filteredEvents.count) 条记录，无法撤销。")
-        }''')
-print("已添加：原始事件页一键删除筛选结果")
-
-# ---- 功能修改：原始事件页加入日期 / 时段筛选 ----
-ev = next((p for p in files if p.name == "EventLogDebugView.swift"), None)
-if ev is not None:
-    files[ev] = EVENT_LOG_VIEW
-    print("已添加：原始事件页的日期 / 上午下午筛选")
+    print("已完成界面改造：固定顶部 Timekeep + 搜索框，左右两页，仅按天统计，无图表，中文星期")
 
 for p, t in files.items():
     p.write_text(t, encoding="utf-8")
