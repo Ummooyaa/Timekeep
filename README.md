@@ -1,92 +1,107 @@
-# Timekeep
+# ⏱️ Timekeep
 
-A screen time tracker that keeps the **timestamps**, so you can see *when* you used each
-app, not just how long.
+**[English](#english) · [中文](#中文)**
 
-## Why this exists
+---
 
-Apple's Screen Time tells you that you spent 47 minutes in a messaging app today. It
-won't tell you whether that was one long stretch at 2am or six check-ins across the day.
-The timeline is the interesting part, and it's the part you don't get to see.
+<a id="english"></a>
 
-Timekeep keeps that timeline: every session with its real start and end time.
+## English
 
-There's no public iOS API that will just hand an app your usage history, so Timekeep
-builds it from the other direction. You set up two **Shortcuts automations** once, and
-they tell Timekeep each time you open or close an app. It reconstructs your sessions from
-those events. It's a roundabout setup, but it's the only way to get this, and your usage
-never leaves your phone.
+### What is Timekeep?
 
-## How it works
+Timekeep records **exactly when each app was opened and closed** on your iPhone — real timestamps, not just totals.
 
-1. You create two automations in Apple's **Shortcuts** app, one that fires when a tracked
-   app **opens** and one when it **closes**, each calling Timekeep's **"Log App Event"**
-   action with the current app's name.
-2. Each event is stored locally (SwiftData) as an `AppEvent` (app name, opened/closed,
-   timestamp).
-3. `SessionComputer` stitches those events into sessions, pairing an open with its close,
-   and ending it at the next app's open when no close came first.
-4. The Dashboard and Activity Log show daily/weekly totals, per-app breakdowns, and
-   usage charts.
+Apple's built-in Screen Time only shows how long you used an app in total. Timekeep shows the actual timeline: `03:44:52 Firefox opened`, `03:46:02 Firefox closed`. Every session, to the second.
 
-All data stays on device. There is no account, server, or network sync. The one
-request out is for app icons: an app's name is sent to the App Store search to
-fetch its icon.
+**Use case:** want to know what happened on your phone while it wasn't in your hand? Set up two Shortcuts automations once, and Timekeep quietly logs every app open/close. Check the timeline later — partner, boss, or anyone else checking your phone leaves a trace in the record.
 
-## Requirements
+### Features
 
-- An iPhone running iOS 17.0 or later
-- Xcode + command-line tools, and an Apple ID signed in to Xcode (a free Apple ID is
-  enough to install to your own device)
+- 📋 **Exact timeline** — every app open/close event with timestamps, grouped by day
+- 📊 **Daily stats** — total usage, open count, average session length per app
+- 🔍 **Search & filter** — find an app fast, jump to any date
+- 🏷️ **Rename / merge apps** — aliases for apps with unclear names
+- 🗑️ **Filtered deletion** — clean up records by app or date
+- 🔒 **Local only** — all data stored on-device (SwiftData), nothing uploaded
+- 🇨🇳 **Simplified Chinese UI** — fully localized interface
 
-## Build & install
+### How it works
 
-```sh
-# one-time: set your Apple Development Team ID
-cp Config.xcconfig.example Config.xcconfig
-#   then edit Config.xcconfig and set DEVELOPMENT_TEAM to your team
-#   (Xcode → Settings → Accounts → your team)
+Timekeep uses iOS Shortcuts automations. When an app opens or closes, the automation calls Timekeep's "Log App Event" action, and the event is saved with the current timestamp. Sessions are stitched together from open/close pairs.
 
-./build.sh                 # build, sign, install to the connected iPhone (default)
-./build.sh --no-install    # build + sign only, stage into ./build/Timekeep.app
-./build.sh check           # run the checks in tests/, no build
-./build.sh check --drives  # the checks, then the drives in tests/drive/
-./build.sh -h              # full usage
-```
+### Setup
 
-`build.sh` is self-contained: it builds and signs with `xcodebuild`
-(`-allowProvisioningUpdates` refreshes the free-account provisioning profile headlessly)
-and installs to a connected device with `devicectl`. No Xcode GUI, Sideloadly, or
-re-signing tools required.
+1. Install the IPA (see Download below).
+2. Open **Shortcuts** → **Automation** → **+** → **App**.
+3. Choose the apps you want to track, select **Is Opened**, turn off **Ask Before Running**, add action **Log App Event** (from Timekeep), set event type to **Opened**.
+4. Repeat: another automation with **Is Closed**, event type **Closed**.
+5. Done. Open Timekeep anytime to see the timeline.
 
-`Config.xcconfig` holds your personal Team ID and is gitignored, so it never gets
-committed.
+> Tip: you can select multiple apps in one automation. The more apps you add, the more complete the record.
 
-A free-account signature expires after about 7 days. Re-run `./build.sh` to renew it,
-or use [ReSign](https://github.com/andres-al-campos/ReSign) to renew automatically.
+### Download
 
-## First-run setup (in the app)
+Unsigned IPA is built automatically by GitHub Actions on every push to `main`. Download it from the **Actions** artifacts or **Releases**, then sideload with LiveContainer / SideStore / AltStore. iOS 17+.
 
-After installing, the onboarding walks you through creating the two Shortcuts automations.
-You can reopen those instructions any time from the ⓘ button. In short:
+### About this fork
 
-1. **Shortcuts** app → **Automation** tab → **+**
-2. Trigger: **App** → choose every app you want to track → **Is Opened** only → **Run
-   Immediately**
-3. Add a **Get Name of Current App** action, then Timekeep's **Log App Event** action with
-   **App Name = Current App Name** and **Event Type = Opened**
-4. Repeat for a second automation with **Is Closed** and **Event Type = Closed**
+This is a fork of the original Timekeep project, localized to Simplified Chinese and modified by **Ummooyaa**: Chinese UI and dates, fixed top bar with search, swipe pages, daily-only stats, date jumping, app rename/merge, filtered deletion. All credit for the original idea and core implementation goes to the upstream author. Licensed under AGPL-3.0.
 
-To track more apps later, just edit both automations and add them to the triggers.
+**Maintainer: [Ummooyaa](https://github.com/Ummooyaa)**
 
-## Project layout
+---
 
-```
-Sources/
-  Models/        AppEvent, Session, EventType, SharedContainer (SwiftData)
-  Services/      SessionComputer, StatsCalculator, AppIconFetcher
-  Intents/       LogAppEventIntent (the Shortcuts action), AppShortcuts
-  Views/         Dashboard, ActivityLog, AppDetail, Setup, Onboarding, Components
-  Utilities/     time/date formatting, color generation
-build.sh         build + sign + install
-```
+<a id="中文"></a>
+
+## 中文
+
+### Timekeep 是什么？
+
+Timekeep 记录 iPhone 上**每个 App 打开和关闭的准确时间**——是真实时间戳，不只是总时长。
+
+苹果自带「屏幕使用时间」只告诉你总共用了多久，Timekeep 给你完整时间线：`03:44:52 Firefox 已打开`、`03:46:02 Firefox 已关闭`，每一次使用，精确到秒。
+
+**使用场景：** 想知道手机不在你手里的时候发生了什么？设置好两个快捷指令自动化，Timekeep 就在后台默默记录每个 App 的打开/关闭。事后翻时间线一目了然——对象、老公、老板谁查过岗、动过哪个 App，都有记录。
+
+### 功能
+
+- 📋 **精确时间线**——每个 App 打开/关闭事件带时间戳，按天分组
+- 📊 **每日统计**——每个 App 的总时长、使用次数、平均时长
+- 🔍 **搜索筛选**——快速找 App，任意日期跳转
+- 🏷️ **重命名/合并**——给名字不清楚的 App 起别名
+- 🗑️ **筛选删除**——按 App 或日期清理记录
+- 🔒 **纯本地**——数据只存手机本地（SwiftData），不上传
+- 🇨🇳 **简体中文界面**——完整汉化
+
+### 原理
+
+利用 iOS 快捷指令自动化：App 打开或关闭时，自动化调用 Timekeep 的「Log App Event」动作，把事件和当前时间存下来，打开/关闭配对拼成使用时段。
+
+### 设置方法
+
+1. 安装 IPA（见下方下载）。
+2. 打开**快捷指令** → **自动化** → **+** → **App**。
+3. 选要记录的 App，选**已打开**，关掉**运行前询问**，添加动作 **Log App Event**（来自 Timekeep），事件类型选**打开**。
+4. 再建一个自动化：**已关闭**，事件类型选**关闭**。
+5. 完成。随时打开 Timekeep 看时间线。
+
+> 小提示：一个自动化可以选多个 App，选得越全，记录越完整。
+
+### 下载
+
+每次推送到 `main` 分支，GitHub Actions 自动打包未签名 IPA。在 **Actions** 产物或 **Releases** 下载，用 LiveContainer / SideStore / AltStore 侧载安装。需要 iOS 17+。
+
+### 关于这个 Fork
+
+本项目 Fork 自原版 Timekeep，由 **Ummooyaa** 汉化并修改：中文界面和日期、顶部固定搜索、左右滑动分页、只看每日统计、日期跳转、App 重命名/合并、筛选删除。原始创意和核心实现归原作者所有。协议 AGPL-3.0。
+
+**维护者：[Ummooyaa](https://github.com/Ummooyaa)**
+
+---
+
+<div align="center">
+
+知道手机在你不在时发生了什么 ⏱️
+
+</div>
