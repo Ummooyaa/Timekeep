@@ -54,6 +54,10 @@ This is a fork of the original Timekeep project, localized to Simplified Chinese
 
 <a id="中文"></a>
 
+
+
+> 真实案例：作者曾被反诈预警 15 次，民警上门核实、银行卡反复冻结。靠 Timekeep 时间线对照预警时间点，锁定是某个 VPN App 在后台触发，卸载后再未预警。哪个 App 在哪个时间点干了什么，一查便知。
+
 ## 中文
 
 ### Timekeep 是什么？
