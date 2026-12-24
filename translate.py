@@ -332,6 +332,18 @@ struct BottomBar: View {
 struct MainTabView: View {
     @Bindable private var ui = UIState.shared
     @Query(sort: \AppEvent.timestamp, order: .forward) private var events: [AppEvent]
+    @State private var didPickInitialDate = false
+
+    /// 凌晨打开时今天往往还没有记录，默认跳到最近有记录的那天，
+    /// 免得列表和统计看起来像记录全丢了。只在启动时选一次，不跟用户手动切日期打架。
+    private func pickInitialDate() {
+        guard !didPickInitialDate, let last = events.last else { return }
+        didPickInitialDate = true
+        let cal = Calendar.current
+        if last.timestamp < cal.startOfDay(for: Date()) {
+            ui.selectedDate = last.timestamp
+        }
+    }
 
     private var earliestDate: Date? {
         events.first?.timestamp
@@ -434,6 +446,8 @@ struct MainTabView: View {
             .sheet(isPresented: $ui.showingSetup) {
                 SetupGuideView()
             }
+            .onAppear { pickInitialDate() }
+            .onChange(of: events.count) { _, _ in pickInitialDate() }
         }
     }
 }
@@ -471,7 +485,9 @@ struct DashboardView: View {
                     .padding(.top, 8)
 
                     if apps.isEmpty {
-                        Text(stats.appBreakdown.isEmpty ? "这一天没有使用记录" : "没有匹配的 App")
+                        Text(stats.appBreakdown.isEmpty
+                             ? (events.isEmpty ? "还没有使用记录" : "这一天没有使用记录（共 \(events.count) 条记录，点日期可切换）")
+                             : "没有匹配的 App")
                             .font(.subheadline)
                             .foregroundStyle(ColorGenerator.subtitleColor)
                             .padding(.top, 20)
@@ -1092,7 +1108,7 @@ else:
 
 # =====================  版本号（每次更新请把 APP_VERSION 往上加）  =====================
 import datetime as _dt
-APP_VERSION = "1.2.5"
+APP_VERSION = "1.2.6"
 APP_BUILD = _dt.datetime.now().strftime("%m%d%H%M")
 _pbx = root.parent / "Timekeep.xcodeproj" / "project.pbxproj"
 if _pbx.exists():
