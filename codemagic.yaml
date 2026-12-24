@@ -1,0 +1,19 @@
+workflows:
+  ios-build:
+    name: Build Timekeep IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+    scripts:
+      - name: Build unsigned IPA
+        script: |
+          chmod +x build_unsigned_ipa.sh
+          ./build_unsigned_ipa.sh
+          cp build/Timekeep-unsigned.ipa Timekeep-1.2.4.ipa
+    artifacts:
+      - Timekeep-1.2.4.ipa
