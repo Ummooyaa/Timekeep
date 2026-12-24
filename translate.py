@@ -118,6 +118,7 @@ def _find(name):
 MAIN_TAB_VIEW = r"""import SwiftUI
 import SwiftData
 import Observation
+import UniformTypeIdentifiers
 
 @Observable
 final class UIState {
@@ -156,6 +157,144 @@ struct TopRightButton: View {
     }
 }
 
+
+/// 备份文件格式：全部事件 JSON
+struct BackupEvent: Codable {
+    var appName: String
+    var eventType: String
+    var timestamp: Date
+}
+
+struct BackupFile: Codable {
+    var version: Int
+    var exportedAt: Date
+    var events: [BackupEvent]
+}
+
+struct BackupDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+    var data: Data
+    init(data: Data) { self.data = data }
+    init(configuration: ReadConfiguration) throws {
+        data = configuration.file.regularFileContents ?? Data()
+    }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
+
+/// 底部左下角：备份按钮（与右下角「顶部」对称）
+struct BackupButton: View {
+    @Environment(\.modelContext) private var modelContext
+    @Query(sort: \AppEvent.timestamp, order: .forward) private var events: [AppEvent]
+    @State private var showingExporter = false
+    @State private var showingImporter = false
+    @State private var exportDocument: BackupDocument?
+    @State private var resultMessage: String?
+
+    private var exportFileName: String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyyMMdd-HHmm"
+        return "Timekeep备份-\(f.string(from: Date()))"
+    }
+
+    private func makeExport() {
+        let backup = BackupFile(
+            version: 1,
+            exportedAt: Date(),
+            events: events.map { BackupEvent(appName: $0.appName, eventType: $0.eventType, timestamp: $0.timestamp) }
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(backup) {
+            exportDocument = BackupDocument(data: data)
+            showingExporter = true
+        } else {
+            resultMessage = "导出失败，请重试"
+        }
+    }
+
+    private func importBackup(from url: URL) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url) else {
+            resultMessage = "读取备份文件失败"
+            return
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let imported: [BackupEvent]
+        if let file = try? decoder.decode(BackupFile.self, from: data) {
+            imported = file.events
+        } else if let list = try? decoder.decode([BackupEvent].self, from: data) {
+            imported = list
+        } else {
+            resultMessage = "这不是 Timekeep 备份文件"
+            return
+        }
+        var existing = Set(events.map { "\($0.appName)|\($0.eventType)|\($0.timestamp.timeIntervalSince1970)" })
+        var added = 0
+        for item in imported {
+            let key = "\(item.appName)|\(item.eventType)|\(item.timestamp.timeIntervalSince1970)"
+            guard !existing.contains(key) else { continue }
+            existing.insert(key)
+            modelContext.insert(AppEvent(appName: item.appName, eventType: item.eventType, timestamp: item.timestamp))
+            added += 1
+        }
+        try? modelContext.save()
+        resultMessage = "导入完成：新增 \(added) 条记录，重复的已跳过"
+    }
+
+    var body: some View {
+        Menu {
+            Button {
+                makeExport()
+            } label: {
+                Label("导出备份（\(events.count) 条）", systemImage: "square.and.arrow.up")
+            }
+            Button {
+                showingImporter = true
+            } label: {
+                Label("导入备份", systemImage: "square.and.arrow.down")
+            }
+        } label: {
+            Label("备份", systemImage: "externaldrive")
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Color.gray.opacity(0.18), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .fileExporter(
+            isPresented: $showingExporter,
+            document: exportDocument,
+            contentType: .json,
+            defaultFilename: exportFileName
+        ) { result in
+            if case .failure = result {
+                resultMessage = "导出失败，请重试"
+            }
+        }
+        .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.json]) { result in
+            switch result {
+            case .success(let url):
+                importBackup(from: url)
+            case .failure:
+                resultMessage = "导入失败，请重试"
+            }
+        }
+        .alert("备份", isPresented: Binding(
+            get: { resultMessage != nil },
+            set: { if !$0 { resultMessage = nil } }
+        )) {
+            Button("好", role: .cancel) { resultMessage = nil }
+        } message: {
+            Text(resultMessage ?? "")
+        }
+    }
+}
+
 /// 底部：页面小圆点 + 回到顶部按钮（占独立一行，不遮挡内容）
 struct BottomBar: View {
     @Bindable private var ui = UIState.shared
@@ -171,6 +310,7 @@ struct BottomBar: View {
             }
 
             HStack {
+                BackupButton()
                 Spacer()
                 Button {
                     ui.scrollTopTick += 1
@@ -183,7 +323,7 @@ struct BottomBar: View {
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.trailing)
+            .padding(.horizontal)
         }
         .padding(.vertical, 6)
     }
@@ -952,7 +1092,7 @@ else:
 
 # =====================  版本号（每次更新请把 APP_VERSION 往上加）  =====================
 import datetime as _dt
-APP_VERSION = "1.2.4"
+APP_VERSION = "1.2.5"
 APP_BUILD = _dt.datetime.now().strftime("%m%d%H%M")
 _pbx = root.parent / "Timekeep.xcodeproj" / "project.pbxproj"
 if _pbx.exists():
