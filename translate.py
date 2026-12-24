@@ -952,7 +952,7 @@ else:
 
 # =====================  版本号（每次更新请把 APP_VERSION 往上加）  =====================
 import datetime as _dt
-APP_VERSION = "1.2.3"
+APP_VERSION = "1.2.4"
 APP_BUILD = _dt.datetime.now().strftime("%m%d%H%M")
 _pbx = root.parent / "Timekeep.xcodeproj" / "project.pbxproj"
 if _pbx.exists():

@@ -50,9 +50,24 @@ final class AppIconFetcher: ObservableObject {
         "Tips": "lightbulb.fill",
     ]
 
+    /// 搜索别名：中国区下架或商店名与中文名对不上的 App，用别名去查，
+    /// 匹配校验也按别名算（欧易 -> OKX、币安 -> Binance）。
+    private static let searchAliases: [String: String] = [
+        "欧易": "OKX",
+        "币安": "Binance",
+    ]
+
+    /// 手动图标：侧载 App 不在 App Store，指向各自 GitHub 仓库的图标原图。
+    private static let manualIconURLs: [String: String] = [
+        "LiveContainer": "https://raw.githubusercontent.com/LiveContainer/LiveContainer/main/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon1024.png",
+        "MiniWatts": "https://raw.githubusercontent.com/ResistanceTo/MiniWatts/master/docs/icon.png",
+        "Timekeep": "https://raw.githubusercontent.com/Ummooyaa/Timekeep/main/Sources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+    ]
+
     private init() {
         loadAttemptedSet()
         migrateClearIconCache()
+        migrateClearAttemptedForCountryFix()
     }
 
     /// Returns cached icon or nil. Triggers a background fetch if not yet attempted.
@@ -100,30 +115,58 @@ final class AppIconFetcher: ObservableObject {
         attempted[appName] = Date()
         saveAttemptedSet()
 
+        // 侧载 App 不在商店：走手动图标表（含 Timekeep 自己，
+        // UIImage(named: "AppIcon") 读不到 appiconset 里的图标）
+        if let manual = Self.manualIconURLs[appName], let iconURL = URL(string: manual) {
+            await downloadAndCache(iconURL: iconURL, appName: appName)
+            return
+        }
+
         // Skip Apple apps (SF Symbols) and our own app (bundled icon)
         if Self.sfSymbols[appName] != nil || appName == "Timekeep" { return }
 
-        guard let url = searchURL(for: appName) else { return }
-
-        do {
-            let (data, _) = try await URLSession.shared.data(from: url)
-            guard let result = try? JSONDecoder().decode(ITunesSearchResult.self, from: data),
-                  let firstApp = result.results.first,
-                  isGoodMatch(searchName: appName, trackName: firstApp.trackName ?? ""),
-                  let iconURL = URL(string: firstApp.artworkUrl512 ?? firstApp.artworkUrl100) else {
-                return
+        // 中文名先查中国区（微信/豆包/支付宝在美区名字对不上会被丢弃），
+        // 英文名先查美区；一个区没匹配上再查另一个区。
+        let searchTerm = Self.searchAliases[appName] ?? appName
+        let countries = containsCJK(searchTerm) ? ["CN", "US"] : ["US", "CN"]
+        for country in countries {
+            guard let url = searchURL(for: searchTerm, country: country) else { continue }
+            do {
+                let (data, _) = try await URLSession.shared.data(from: url)
+                guard let result = try? JSONDecoder().decode(ITunesSearchResult.self, from: data),
+                      let firstApp = result.results.first,
+                      isGoodMatch(searchName: searchTerm, trackName: firstApp.trackName ?? ""),
+                      let iconURL = URL(string: firstApp.artworkUrl512 ?? firstApp.artworkUrl100) else {
+                    continue
+                }
+                if await downloadAndCache(iconURL: iconURL, appName: appName) {
+                    return
+                }
+            } catch {
+                // 换下一个区继续试；都失败就保留彩色字母占位
+                continue
             }
+        }
+    }
 
+    /// 下载图标并写入磁盘 + 内存缓存，成功返回 true。
+    @discardableResult
+    private func downloadAndCache(iconURL: URL, appName: String) async -> Bool {
+        do {
             let (imageData, _) = try await URLSession.shared.data(from: iconURL)
-            guard let image = UIImage(data: imageData) else { return }
-
+            guard let image = UIImage(data: imageData) else { return false }
             saveToDisk(appName: appName, data: imageData)
             attempted.removeValue(forKey: appName)
             saveAttemptedSet()
             memoryCache[appName] = image
+            return true
         } catch {
-            // Silently fail — colored square fallback is fine
+            return false
         }
+    }
+
+    private func containsCJK(_ text: String) -> Bool {
+        text.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
     }
 
     private func isGoodMatch(searchName: String, trackName: String) -> Bool {
@@ -133,12 +176,13 @@ final class AppIconFetcher: ObservableObject {
         return search.contains(track) || track.contains(search)
     }
 
-    private func searchURL(for appName: String) -> URL? {
+    private func searchURL(for appName: String, country: String) -> URL? {
         var components = URLComponents(string: "https://itunes.apple.com/search")
         components?.queryItems = [
             URLQueryItem(name: "term", value: appName),
             URLQueryItem(name: "entity", value: "software"),
             URLQueryItem(name: "limit", value: "1"),
+            URLQueryItem(name: "country", value: country),
         ]
         return components?.url
     }
@@ -181,6 +225,16 @@ final class AppIconFetcher: ObservableObject {
         }
         // Clear in-memory state so everything is re-fetched
         memoryCache = [:]
+        attempted = [:]
+        saveAttemptedSet()
+    }
+
+    /// 一次性迁移（v1.2.4 图标修复）：只清失败记录，保留已抓到的好图标，
+    /// 让微信/豆包/支付宝等立刻重试，不用等 24 小时冷却。
+    private func migrateClearAttemptedForCountryFix() {
+        let key = "didMigrateIconCountryFixV1"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        UserDefaults.standard.set(true, forKey: key)
         attempted = [:]
         saveAttemptedSet()
     }
